@@ -43,16 +43,19 @@ struct Args {
     /// Substring of their headset's PulseAudio name; empty = their defaults.
     headset: String,
     camera: String,
+    /// Cap on the screen video's bitrate.
+    max_kbps: u32,
 }
 
 fn parse_args() -> Result<Args> {
-    let mut args = Args { headset: String::new(), camera: "/dev/video0".into() };
+    let mut args = Args { headset: String::new(), camera: "/dev/video0".into(), max_kbps: 12_000 };
     let mut it = env::args().skip(1);
     while let Some(flag) = it.next() {
         let value = it.next().with_context(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--headset" => args.headset = value,
             "--camera" => args.camera = value,
+            "--max-kbps" => args.max_kbps = value.parse().context("--max-kbps")?,
             _ => anyhow::bail!("unknown flag {flag}"),
         }
     }
@@ -91,14 +94,14 @@ fn main() -> Result<()> {
     let args = parse_args()?;
     gstreamer::init()?;
     let hostname = fs::read_to_string("/etc/hostname").unwrap_or_default().trim().to_string();
-    tracing::info!(headset = %args.headset, camera = %args.camera, "station.started");
+    tracing::info!(headset = %args.headset, camera = %args.camera, max_kbps = args.max_kbps, "station.started");
 
     let (out, _writer) = out::spawn();
     let route = Arc::new(Mutex::new(Route::setup(&args.headset).map_err(|e| out.status(format!("audio: {e:#}"))).ok()));
     let (loop_tx, loop_rx) = channel::channel::<LoopMsg>();
     let (sink, source) =
         route.lock().unwrap().as_ref().map(|r| (r.sink.clone(), r.source.clone())).unwrap_or_default();
-    let media = Arc::new(Media::new(out.clone(), loop_tx.clone(), sink, source, args.camera));
+    let media = Arc::new(Media::new(out.clone(), loop_tx.clone(), sink, source, args.camera, args.max_kbps));
     send_devices(&out, &route);
     let presence = Arc::new(presence::Reporter::new(out.clone()));
     presence.announce();

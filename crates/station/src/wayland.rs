@@ -206,8 +206,18 @@ impl Wl {
             exit: false,
         };
         WaylandSource::new(conn, queue)
-            .insert(handle)
+            .insert(handle.clone())
             .map_err(|e| anyhow::anyhow!("watch Wayland socket: {e}"))?;
+        // Without a monitor there's never a capture to say hello from, but voice and webcams still work.
+        handle
+            .insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, wl: &mut Wl| {
+                if wl.outputs.outputs().next().is_none() {
+                    wl.presence.update(|p| p.no_monitor = true);
+                    wl.hello(0, 0);
+                }
+                TimeoutAction::Drop
+            })
+            .map_err(|e| anyhow::anyhow!("watch for a monitor: {e}"))?;
         Ok(state)
     }
 
@@ -323,17 +333,23 @@ impl Wl {
                 }
             }
         }
-        if !self.hello_sent {
-            self.hello_sent = true;
-            self.out.send(FromStation::Hello {
-                version: VERSION,
-                hostname: self.hostname.clone(),
-                width: w,
-                height: h,
-                encoder: self.media.encoder().to_string(),
-            });
-        }
+        self.hello(w, h);
         self.maybe_capture();
+    }
+
+    /// Once per connection: tutor counts this PC as online from here on.
+    fn hello(&mut self, width: u32, height: u32) {
+        if self.hello_sent {
+            return;
+        }
+        self.hello_sent = true;
+        self.out.send(FromStation::Hello {
+            version: VERSION,
+            hostname: self.hostname.clone(),
+            width,
+            height,
+            encoder: self.media.encoder().to_string(),
+        });
     }
 
     /// Ask for the next frame if one is due. The compositor answers only once
@@ -601,6 +617,7 @@ impl OutputHandler for Wl {
     }
 
     fn new_output(&mut self, _: &Connection, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        self.presence.update(|p| p.no_monitor = false);
         // One monitor per kid's PC: capture the first one.
         if self.capture.is_none() {
             self.start_session(&output);
@@ -612,7 +629,10 @@ impl OutputHandler for Wl {
 
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, gone: wl_output::WlOutput) {
+        let none = self.outputs.outputs().all(|o| o == gone);
+        self.presence.update(|p| p.no_monitor = none);
+    }
 }
 
 impl CompositorHandler for Wl {

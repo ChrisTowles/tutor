@@ -8,7 +8,7 @@ use std::io::{self, Read, Write};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Bumped whenever a message changes shape.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 /// Largest frame either side accepts. A 3440x1440 keyframe is well under 2 MB.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -114,6 +114,9 @@ pub enum FromStation {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Presence {
+    /// No monitor is connected, so there is no screen to send (a KVM switch
+    /// turned to another PC, say).
+    pub no_monitor: bool,
     /// The lock screen is up.
     pub locked: bool,
     /// Their monitor is powered off (asleep).

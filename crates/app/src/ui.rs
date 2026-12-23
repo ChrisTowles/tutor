@@ -595,6 +595,13 @@ impl Ui {
                 "Screen sharing is off\n{name}'s games get every frame. Voice and webcam still work.\nPick a screen quality in the sidebar to see it again."
             ));
             self.status.set_text(&v.note.borrow());
+        } else if p.no_monitor {
+            self.banner.set_visible(true);
+            self.banner_wake.set_visible(false);
+            self.banner_text.set_text(&format!(
+                "Connected, but {name} has no monitor plugged in\nVoice and webcam still work. The screen appears here once there is one."
+            ));
+            self.status.set_text(&v.note.borrow());
         } else if p.display_off || p.locked {
             let what = if p.display_off { "💤 screen is asleep" } else { "🔒 screen is locked" };
             self.banner.set_visible(true);
