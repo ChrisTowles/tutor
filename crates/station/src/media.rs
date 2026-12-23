@@ -32,6 +32,7 @@ pub struct Media {
     headset_sink: Mutex<String>,
     headset_source: Mutex<String>,
     camera: String,
+    max_kbps: u32,
     /// nvh264enc, or openh264enc when NVENC can't start (e.g. a game has
     /// filled the GPU's memory). Can drop to openh264enc mid-session.
     encoder: Mutex<&'static str>,
@@ -58,7 +59,7 @@ struct Screen {
 }
 
 impl Media {
-    pub fn new(out: Out, loop_tx: Sender<LoopMsg>, headset_sink: String, headset_source: String, camera: String) -> Self {
+    pub fn new(out: Out, loop_tx: Sender<LoopMsg>, headset_sink: String, headset_source: String, camera: String, max_kbps: u32) -> Self {
         let encoder = pick_encoder();
         Self {
             out,
@@ -66,6 +67,7 @@ impl Media {
             headset_sink: Mutex::new(headset_sink),
             headset_source: Mutex::new(headset_source),
             camera,
+            max_kbps,
             encoder: Mutex::new(encoder),
             screen_failed: Mutex::new(None),
             streams: Mutex::new(Streams::default()),
@@ -247,7 +249,7 @@ impl Media {
 
     fn build_screen(&self, width: u32, height: u32, format: &'static str, scale: u32) -> Result<Screen> {
         // Fewer pixels need fewer bits for the same quality.
-        let kbps = 12000 / scale;
+        let kbps = (12_000 / scale).min(self.max_kbps);
         let encode = match self.encoder() {
             // Straight into NVENC: no CPU colour conversion.
             "nvh264enc" => format!("nvh264enc preset=low-latency-hq rc-mode=cbr bitrate={kbps} gop-size=300 zerolatency=true"),

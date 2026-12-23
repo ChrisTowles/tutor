@@ -105,6 +105,8 @@ pub struct Station {
     online: AtomicBool,
     stopping: AtomicBool,
     child: Mutex<Option<Child>>,
+    /// A Cloudflare login was opened and not finished; don't open another.
+    login_given_up: AtomicBool,
     pub playback: Playback,
     epoch: Instant,
     stats: Stats,
@@ -121,6 +123,7 @@ impl Station {
             online: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             child: Mutex::new(None),
+            login_given_up: AtomicBool::new(false),
             playback,
             epoch: Instant::now(),
             stats: Stats::default(),
@@ -203,15 +206,69 @@ impl Station {
         Ok(())
     }
 
+    /// Get the Cloudflare Access login their SSH needs, through the browser if
+    /// it ran out. Left to SSH's own proxy, every retry would open another tab.
+    fn sign_in(&self, events: &async_channel::Sender<Event>) -> Result<()> {
+        if self.config.access.is_empty() {
+            return Ok(());
+        }
+        let url = format!("https://{}", self.config.access);
+        let token = Command::new("cloudflared")
+            .args(["access", "token", "--app", &url])
+            .stdin(Stdio::null())
+            .output()
+            .context("cloudflared")?;
+        match access_state(token.status.success(), &token.stdout, &token.stderr) {
+            Access::SignedIn => {
+                self.login_given_up.store(false, Ordering::Relaxed);
+                return Ok(());
+            }
+            Access::Unreachable => bail!("Cloudflare unreachable ({})", String::from_utf8_lossy(&token.stderr).trim()),
+            Access::SignedOut => {}
+        }
+        if self.login_given_up.load(Ordering::Relaxed) {
+            bail!("not signed in to Cloudflare; restart tutor to sign in");
+        }
+        tracing::info!(station = %self.config.name, "access.login_opened");
+        let _ = events.send_blocking(Event::Status("Sign in to Cloudflare in the browser".into()));
+        let login = Command::new("cloudflared")
+            .args(["access", "login", &url])
+            .stdin(Stdio::null())
+            // It prints the token.
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("cloudflared")?;
+        // Where `stop` finds it, so closing the window ends the wait.
+        *self.child.lock().unwrap() = Some(login);
+        let status = loop {
+            thread::sleep(Duration::from_millis(300));
+            let mut child = self.child.lock().unwrap();
+            let Some(login) = child.as_mut() else { bail!("closed while signing in") };
+            if let Some(status) = login.try_wait()? {
+                *child = None;
+                break status;
+            }
+        };
+        tracing::info!(station = %self.config.name, ok = status.success(), "access.login_ended");
+        if !status.success() {
+            self.login_given_up.store(true, Ordering::Relaxed);
+            bail!("Cloudflare sign-in didn't finish; restart tutor to try again");
+        }
+        Ok(())
+    }
+
     fn session(self: &Arc<Self>, events: &async_channel::Sender<Event>) -> Result<()> {
+        self.sign_in(events)?;
         deploy(&self.config.host)?;
         let mut child = Command::new("ssh")
             .args(ssh_opts())
             .arg(&self.config.host)
             .arg(format!(
-                "exec ~/{REMOTE_BIN} --headset {} --camera {}",
+                "exec ~/{REMOTE_BIN} --headset {} --camera {} --max-kbps {}",
                 shell_quote(&self.config.headset),
-                shell_quote(&self.config.camera)
+                shell_quote(&self.config.camera),
+                self.config.max_kbps
             ))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -386,6 +443,25 @@ impl Level {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum Access {
+    SignedIn,
+    SignedOut,
+    Unreachable,
+}
+
+/// What `cloudflared access token` said. It exits 1 both without a login and
+/// offline, and may exit 0 with nothing on stdout once a login has run out.
+fn access_state(ok: bool, stdout: &[u8], stderr: &[u8]) -> Access {
+    if ok && !stdout.trim_ascii().is_empty() {
+        Access::SignedIn
+    } else if ok || String::from_utf8_lossy(stderr).contains("Unable to find token") {
+        Access::SignedOut
+    } else {
+        Access::Unreachable
+    }
+}
+
 fn ssh_opts() -> [&'static str; 8] {
     ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2"]
 }
@@ -438,4 +514,19 @@ fn copy_to(host: &str, bin: &Path) -> Result<()> {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missing_login_opens_the_browser() {
+        assert_eq!(access_state(true, b"eyJ.x.y\n", b""), Access::SignedIn);
+        assert_eq!(access_state(true, b"\n", b""), Access::SignedOut);
+        // cloudflared 2026, never signed in
+        let none = b"Unable to find token for provided application. Please run login command to generate token.\nopen /home/x/.cloudflared/a-token: no such file or directory\n";
+        assert_eq!(access_state(false, b"", none), Access::SignedOut);
+        assert_eq!(access_state(false, b"", b"failed to get app info: Head \"https://x\": dial tcp: no such host"), Access::Unreachable);
+    }
 }

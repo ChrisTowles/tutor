@@ -12,15 +12,22 @@ speakers = ""               # substring of a sink name; "" = default
 
 [[station]]
 name = "Logan's PC"
-host = "192.168.8.106"      # ssh target, may be user@host
+host = "logan"              # ssh target, may be user@host
 headset = "Jabra"           # their mic + where your voice plays; "" = their defaults
 camera = "/dev/video0"
 
 [[station]]
 name = "Danielle's PC"
-host = "192.168.8.214"
+host = "danielle"
 headset = ""
 camera = "/dev/video0"
+
+# A PC outside the house, through a Cloudflare tunnel:
+# [[station]]
+# name = "Another PC"
+# host = "them@another-pc"      # the user logged in at the screen
+# access = "ssh.example.com"    # hostname of its Cloudflare Access login
+# max_kbps = 4000               # cap on the screen video, which their upload carries
 "#;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -48,6 +55,16 @@ pub struct StationConfig {
     pub headset: String,
     #[serde(default = "default_camera")]
     pub camera: String,
+    /// Cloudflare Access hostname their SSH goes through; "" = none.
+    #[serde(default)]
+    pub access: String,
+    /// Cap on their screen's video bitrate.
+    #[serde(default = "default_max_kbps")]
+    pub max_kbps: u32,
+}
+
+fn default_max_kbps() -> u32 {
+    12_000
 }
 
 fn default_camera() -> String {
@@ -82,6 +99,15 @@ mod tests {
         let c: super::Config = toml::from_str(super::STARTER).unwrap();
         assert_eq!(c.stations.len(), 2);
         assert_eq!(c.stations[0].headset, "Jabra");
+        assert_eq!((c.stations[0].access.as_str(), c.stations[0].max_kbps), ("", 12_000));
         assert_eq!(c.me.mic, "Jabra");
+    }
+
+    #[test]
+    fn starter_tunnel_example_parses() {
+        let (_, example) = super::STARTER.split_once("tunnel:\n").unwrap();
+        let example: String = example.lines().map(|l| format!("{}\n", l.trim_start_matches("# "))).collect();
+        let c: super::Config = toml::from_str(&format!("[me]\n{example}")).unwrap();
+        assert_eq!((c.stations[0].access.as_str(), c.stations[0].max_kbps), ("ssh.example.com", 4_000));
     }
 }

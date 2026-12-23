@@ -1,9 +1,13 @@
 default:
     @just --list
 
-# Build tutor and tutor-station (release); tutor deploys the station binary from beside itself
+# Build tutor and tutor-station (release, in the container); tutor deploys the station binary from beside itself
 build:
-    cargo build --release
+    ./tools/cargo.sh build --release
+
+# Run the tests, in the container
+test:
+    ./tools/cargo.sh test --release
 
 # Follow today's event log on this PC
 events:
